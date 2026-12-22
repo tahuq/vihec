@@ -1,108 +1,73 @@
-# vihec
+# kobad
 
-Use vihec when you want all day on calendar files to fail loudly in CI instead of quietly in production.
+Archive safety inspector: kobad lists what a zip or tar file would do to your disk before you let it.
 
-All day checks for calendar files (typescript, single file, no dependencies)
+## Risks it reports
 
+An archive is a set of instructions written by someone else. Entries can climb out of the target folder with `../`, use absolute paths, create symlinks that later entries write through, expand 40 KB into 40 GB, or set the executable and setuid bits.
 
-## Documentation
-
-- [Usage guide](./USAGE.md): commands, flags and exit codes
-- [Design notes](./DESIGN.md): scope and the decisions behind the output format
-- [FAQ](./FAQ.md): common questions about all day
-- [Changelog](./CHANGELOG.md): what changed in each release
-- [Examples](./EXAMPLES.md): sample inputs and the reports they produce
-- [Releases](https://github.com/tahuq/vihec/releases) and [wiki](https://github.com/tahuq/vihec/wiki)
-
-## The problem
-
-Edge cases drive this project. Example one: all-day events use DATE values, not midnight date-times. Example two: recurrence rules with time zones expand differently across DST changes.
-
-## Setup
+## Usage
 
 ```sh
-npm install github:tahuq/vihec
+kobad download.tar.gz
 ```
 
-Zero dependencies; requires Node 20 or newer.
+```
+entries          3,412
+unpacked size    1.8 GB      ratio 61:1
+BLOCK  ../../.ssh/authorized_keys     escapes destination
+BLOCK  cache -> /etc                   symlink out of tree
+WARN   bin/helper                      setuid bit
+WARN   README and readme               collide on case insensitive disks
+```
 
-## Quick start
+Nothing is written during inspection.
+
+## Unpacking with rules
 
 ```sh
-npx vihec sample.ical
+kobad extract download.tar.gz --into ./out
 ```
 
-From code:
+Extraction refuses every BLOCK entry, strips special mode bits and stops when a limit is passed. The destination must be empty or absent, so existing files are never replaced. If any blocked entry is found, the default is to unpack nothing at all; `--skip-blocked` takes the rest.
 
-```ts
-import { run } from "./index";
+## Limits you can set
 
-process.exitCode = run(["--stop", "sample.ical"]);
-```
-
-Returns 0 if nothing was found, 1 if any check failed, 2 if the input could not be read.
-
-## Command-line options
-
-| Option | Effect |
+| Option | Default |
 |---|---|
-| `--from-stdin` | take input on standard input |
-| `--first N` | check only the first N events |
-| `--json` | emit a JSON array of findings |
+| `--max-bytes` | 4G |
+| `--max-files` | 100000 |
+| `--max-ratio` | 200 |
+| `--max-depth` | 32 |
 
-## Checks
+Nested archives are reported but not opened. Use `--recurse 2` to look inside them, with the same limits applied to the running total.
 
-- VTIMEZONE blocks can disagree with the current IANA rules.
-- Lines longer than 75 octets must be folded.
-- Exceptions to a recurrence are stored as separate RECURRENCE-ID events.
+## Why check while streaming
 
-## Common questions
+The sizes declared in headers can be false. kobad counts bytes as they are decompressed and aborts the moment the true total crosses the limit, removing the partial output.
 
-**Does it touch the original calendar files?**
-Never. Fixes, if requested, go to a new file.
+## Install
 
-**Same input, same output?**
-Yes, byte for byte.
-
-**CI friendly?**
-Yes; exit status plus optional JSON.
-
-**Why not a full framework?**
-This is meant to be dropped into a script without adding a dependency tree.
-
-
-## Not supported
-
-Pathological inputs may be slow; correctness wins.
-
-## Reporting issues
-
-Pull requests should add a test that fails before the fix.
-
-## Reference
-
-All-day events use DATE values, not midnight date-times. Recurrence rules with time zones expand differently across DST changes. VTIMEZONE blocks can disagree with the current IANA rules. Lines longer than 75 octets must be folded. Exceptions to a recurrence are stored as separate RECURRENCE-ID events. UID collisions make clients merge unrelated events.
-
-## Example run
-
-```
-[FIXABLE] vihec event=1 all-day events use DATE values, not midnight date-times
-[WARN] vihec event=2 recurrence rules with time zones expand differently across D
-[OK] vihec event=3 VTIMEZONE blocks can disagree with the current IANA rules
-[OK] vihec event=4 lines longer than 75 octets must be folded
-[OK] vihec event=5 exceptions to a recurrence are stored as separate RECURRENCE
-[OK] vihec event=6 UID collisions make clients merge unrelated events
-[FIXABLE] vihec event=7 all-day events use DATE values, not midnight date-times
+```sh
+python3 -m zipapp src -o kobad.pyz -p "/usr/bin/env python3"
 ```
 
-## How it is tested
+Then move `kobad.pyz` onto your path. Python 3.11 covers zip, tar, gzip, bzip2 and xz. Other formats are declined by name.
 
-Tests run every check against small inputs and compare the result with a golden file. Regressions get a new golden file.
+## Exit status
 
-## Principles
+0 safe to unpack, 1 warnings, 2 blocked entries or exceeded limits, 3 corrupt archive.
 
-Stable ordering of results. Results on stdout, errors on stderr. Fails closed; options open it up.
+## What stays your job
 
-## Releases
+kobad judges structure and says nothing about content. A well behaved archive can contain a malicious installer, and unpacking it safely does not make running it safe. Encrypted zip entries are listed with their names but cannot be measured, so the ratio shown excludes them.
 
-- 0.1.0 published as a GitHub release.
+## Inside a service
+
+If users upload archives to your application, call the inspector before any other code touches the file and run extraction in a process with its own memory and time limits. Treat a nonzero status as a rejected upload and show the first blocking reason to the sender. Unpack onto a volume with a quota, so that a mistake in the limits fills one small disk and leaves the rest of the machine running.
+
+The same reasoning applies to build pipelines that fetch release bundles from third parties.
+
+Log the archive name, the verdict and the limit that fired. Patterns in those lines show whether your limits are too tight for honest users or whether someone is probing, and the two call for quite different responses.
+
+Review those limits again as your users' files grow.
